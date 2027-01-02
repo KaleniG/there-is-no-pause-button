@@ -353,8 +353,9 @@ save_out() (
   for kind in shared_prefs files databases; do
     inside "rdump /data/$package/$kind saves.new" >/dev/null
   done
-  # Not progress: what the engine unpacks each time
-  rm -rf saves.new/files/mmf-res-*
+  # Not progress: what the engine unpacks each time, and statistics for ads
+  rm -rf saves.new/files/{mmf-res-*,adc,gaClientId,INSTALLATION} saves.new/databases/google_analytics* \
+    saves.new/shared_prefs/{com.google.*,cbPrefs.xml}
   find saves.new -mindepth 1 -type d -empty -delete
   rm -rf saves
   if [ -n "$(ls saves.new)" ]; then mv saves.new saves; else rmdir saves.new; fi
