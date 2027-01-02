@@ -40,6 +40,7 @@ Usage: there-is-no-pause-button [command]
   install [FILE]     set everything up; FILE is There Is No Pause Button.apk
   menu               add the game to your app menu (not needed on NixOS)
   prepare            get the next start ready; happens by itself after each game
+  put-saves          bring back the progress from the folder "saves", see the README
   status             show what is installed where
 
 Without FILE, the game is looked for in the folder Game, next to this script, in the
@@ -50,6 +51,7 @@ USAGE
 say() { printf '\033[1m%s\033[0m\n' "$*"; }
 
 die() {
+  waited
   echo "there-is-no-pause-button: $*" >&2
   # Started from the app menu, nobody would see that.
   if [ ! -t 2 ] && command -v notify-send >/dev/null; then
@@ -64,6 +66,24 @@ announce() {
   if [ ! -t 1 ] && command -v notify-send >/dev/null; then
     notify-send --app-name="$title" --icon="there-is-no-pause-button" --hint=byte:transient:1 "$title" "$*" 2>/dev/null || true
   fi
+}
+
+# The same while somebody waits for the game to open: a window with a bar that moves until then
+waiting() {
+  say "$*"
+  if [ -t 1 ] || [ -n "${waiting_pid:-}" ]; then return; fi
+  if ! command -v zenity >/dev/null; then announce "$@"; return; fi
+  exec 6< <(exec sleep 900) # an input that says nothing; zenity moves the bar while it is open
+  waiting_for=$!
+  zenity --progress --pulsate --no-cancel --width=380 --title="$title" --window-icon="there-is-no-pause-button" --text="$*" \
+    <&6 6<&- 8>&- 9>&- >/dev/null 2>&1 &
+  waiting_pid=$!
+  exec 6<&-
+}
+
+waited() {
+  if [ -n "${waiting_pid:-}" ]; then kill "$waiting_pid" "$waiting_for" 2>/dev/null || true; fi
+  waiting_pid=""
 }
 
 need() {
@@ -154,7 +174,7 @@ has_failed() {
 take_disk() { # [WHAT TO SAY IF THAT TAKES A WHILE]
   exec 9> "$data/lock"
   if flock -n 9; then return; fi
-  if [ -n "${1:-}" ]; then announce "$1"; fi
+  if [ -n "${1:-}" ]; then waiting "$1"; fi
   flock -w 200 9 || die "the game is already running"
 }
 
@@ -275,10 +295,11 @@ cmd_play() {
   flock -w 6 8 || die "the game is already open, or about to"
   take_disk "One moment, the game is almost ready."
   if [ "$quick" = 1 ] && ! is_ready && ! has_failed; then
-    announce "Getting the game ready. It opens in about half a minute; the next time, it opens at once."
+    waiting "Getting the game ready. It opens in about half a minute; the next time, it opens at once."
     prepare || remember_failure
   fi
 
+  waited
   started=$SECONDS
   if [ "$quick" = 1 ] && is_ready; then
     # Only once: from here on, the disk changes, and the file no longer fits
@@ -290,6 +311,7 @@ cmd_play() {
   fi
   if [ -n "$started" ]; then show play || true; fi
 
+  save_out || echo "Note: your progress could not be copied to $data/saves." >&2
   exec 9>&-
   if [ "$quick" = 1 ] && ! has_failed; then
     setsid nice "$self" prepare < /dev/null > /dev/null 2>&1 8>&- &
@@ -314,12 +336,81 @@ cmd_choose() {
   cmd_play
 }
 
+# ── progress ────────────────────────────────────────────────────────────────
+# The game keeps its progress inside Android's disk, where no backup would find it. So after each
+# game, it is copied to the folder `saves`, and `put-saves` brings a copy back. Both only work while
+# no machine uses the disk.
+
+inside() { debugfs -R "$1" android.img 2>/dev/null; }
+
+# The machine is switched off without unmounting its disk, so its journal may have the last changes
+settle_disk() { e2fsck -p android.img >/dev/null 2>&1 || [ $? -le 1 ]; }
+
+save_out() (
+  cd "$data" && command -v debugfs e2fsck >/dev/null && settle_disk || exit 1
+  rm -rf saves.new
+  mkdir saves.new
+  for kind in shared_prefs files databases; do
+    inside "rdump /data/$package/$kind saves.new" >/dev/null
+  done
+  # Not progress: what the engine unpacks each time
+  rm -rf saves.new/files/mmf-res-*
+  find saves.new -mindepth 1 -type d -empty -delete
+  rm -rf saves
+  if [ -n "$(ls saves.new)" ]; then mv saves.new saves; else rmdir saves.new; fi
+)
+
+cmd_put_saves() {
+  local owner file folder place
+  [ -f "$data/android.img" ] || die "the game is not installed yet"
+  [ -d "$data/saves" ] || die "there are no saves in $data/saves"
+  need debugfs e2fsck
+  exec 8> "$data/play.lock"
+  flock -n 8 || die "the game is open"
+  take_disk
+  cd "$data"
+  # The prepared start already has the old progress in its memory
+  rm -f ready ready.used ready.for
+  settle_disk || die "the disk of the game is damaged"
+  owner="$(inside "stat /data/$package" | sed -n 's/.*User: *\([0-9]*\).*/\1/p')"
+  [ -n "$owner" ] || die "the game is not installed in Android"
+  while IFS= read -r file; do
+    place="/data/$package"
+    folder="$(dirname "$file")"
+    while [ "$folder" != . ] && [ -n "$folder" ]; do
+      place="$place/${folder%%/*}"
+      if ! inside "stat \"$place\"" | grep -q Inode; then
+        printf 'mkdir "%s"\n' "$place"
+        printf 'set_inode_field "%s" %s\n' "$place" "uid $owner" "$place" "gid $owner" "$place" "mode 040771"
+      fi
+      case "$folder" in */*) folder="${folder#*/}" ;; *) folder="" ;; esac
+    done
+    place="/data/$package/$file"
+    printf 'rm "%s"\n' "$place" "$place.bak"
+    printf 'write "saves/%s" "%s"\n' "$file" "$place"
+    printf 'set_inode_field "%s" %s\n' "$place" "uid $owner" "$place" "gid $owner" "$place" "mode 0100660"
+  done < <(cd saves && find . -type f -printf '%P\n') > put-saves.txt
+  debugfs -w -f put-saves.txt android.img >/dev/null 2>&1 || true
+  rm put-saves.txt
+  settle_disk || die "the disk of the game is damaged now; install the game again"
+  # Did it arrive?
+  while IFS= read -r file; do
+    inside "cat \"/data/$package/$file\"" | cmp -s - "saves/$file" || die "$file could not be put back"
+  done < <(cd saves && find . -type f -printf '%P\n')
+  exec 9>&- 8>&-
+  if [ "$quick" = 1 ] && ! has_failed; then
+    setsid nice "$self" prepare < /dev/null > /dev/null 2>&1 &
+  fi
+}
+
 cmd_prepare() {
   [ -f "$data/android.img" ] || die "the game is not installed yet"
   can_run
   take_disk
   rm -f "$data/ready.failed"
   if is_ready; then return; fi
+  # Progress from before there was a folder for it
+  if [ ! -d "$data/saves" ]; then save_out || true; fi
   prepare || { remember_failure; die "that did not work; see $data/prepare.log"; }
 }
 
@@ -373,6 +464,7 @@ case "${1:-choose}" in
   install) cmd_install "${2:-}" ;;
   menu) cmd_menu ;;
   prepare) cmd_prepare ;;
+  put-saves) cmd_put_saves ;;
   status) cmd_status ;;
   -h | --help | help) usage ;;
   *) usage >&2; exit 2 ;;

@@ -166,8 +166,13 @@ there-is-no-pause-button window [SIZE]    start it in a window, 900x540 if you d
 there-is-no-pause-button install [FILE]   set everything up from There Is No Pause Button.apk
 there-is-no-pause-button menu             add the game to the app menu (not needed on NixOS)
 there-is-no-pause-button prepare          get the next start ready, for the quick start
+there-is-no-pause-button put-saves        bring back the progress from the folder saves, see below
 there-is-no-pause-button status           show what is installed where
 ```
+
+After each game, a copy of your progress goes into the folder `saves` in there, a few small files.
+To bring back an old one, replace that folder with it and run `there-is-no-pause-button put-saves`.
+(On NixOS, [Game Saves](https://github.com/KaleniG/ludusavi-gnome) can do that for you.)
 
 Your progress is in the file `android.img` in `~/.local/share/there-is-no-pause-button`; to keep it
 somewhere else, set `THEREISNOPAUSEBUTTON_DIR` to that folder, or `gameFolder` on [NixOS](#nixos).

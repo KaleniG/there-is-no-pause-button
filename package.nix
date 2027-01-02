@@ -8,8 +8,11 @@
 , libarchive
 , cpio
 , coreutils
+, diffutils
 , e2fsprogs
+, findutils
 , gnugrep
+, gnused
 , libnotify
 , util-linux
 , zenity
@@ -29,7 +32,7 @@ let
 
   wrapperArgs = [
     "--set" "THEREISNOPAUSEBUTTON_PACKAGED" "1"
-    "--prefix" "PATH" ":" (lib.makeBinPath [ qemu_kvm coreutils e2fsprogs gnugrep libnotify util-linux zenity ])
+    "--prefix" "PATH" ":" (lib.makeBinPath [ qemu_kvm coreutils diffutils e2fsprogs findutils gnugrep gnused libnotify util-linux zenity ])
   ] ++ lib.optionals (gameFolder != null) [
     # Double quotes, so that $HOME in it works.
     "--run" ''export THEREISNOPAUSEBUTTON_DIR="''${THEREISNOPAUSEBUTTON_DIR:-${gameFolder}}"''
@@ -45,6 +48,9 @@ stdenv.mkDerivation {
   };
 
   nativeBuildInputs = [ makeWrapper copyDesktopItems libarchive cpio ];
+  # Nix would note the folder of this package in the library for Android. Then the prepared start,
+  # which only fits exactly this Android, would be lost with every new icon.
+  env.NIX_NO_SELF_RPATH = true;
   hardeningDisable = [ "all" ]; # controls.c has no C library to go with it
   dontConfigure = true;
 
